@@ -50,7 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && 
     setcap CAP_NET_BIND_SERVICE=+ep /usr/local/bin/$BIN_NAME && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Overlay the latest patched Bookworm OpenSSL libraries onto distroless images.
+# Overlay the latest patched Bookworm OpenSSL, tzdata and ca-certificates packages onto distroless images.
 FROM debian:bookworm-slim AS os-packages-security
 
 ARG OPENSSL_MIN_VERSION
@@ -75,6 +75,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libssl3 tzdata 
             cp "/var/lib/dpkg/info/$pkg.md5sums" "/os-packages-overlay/var/lib/dpkg/status.d/$pkg.md5sums"; \
         fi; \
     done && \
+    find /etc/ssl/certs -mindepth 1 \( -type f -o -type l \) -exec cp -a --parents {} /os-packages-overlay \; && \
     rm -rf /var/lib/apt/lists/*
 
     
