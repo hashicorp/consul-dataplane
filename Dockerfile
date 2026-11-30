@@ -54,8 +54,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libcap2-bin && 
 FROM debian:bookworm-slim AS os-packages-security
 
 ARG OPENSSL_MIN_VERSION
-ARG TZDATA_MIN_VERSION=2026f-0+deb12u1
-ARG CA_CERTIFICATES_MIN_VERSION=20250419~deb12u2
+ARG TZDATA_MIN_VERSION
+ARG CA_CERTIFICATES_MIN_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends libssl3 tzdata ca-certificates && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3)" ge "$OPENSSL_MIN_VERSION" && \
