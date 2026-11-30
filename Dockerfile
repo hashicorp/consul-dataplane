@@ -73,6 +73,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libssl3 tzdata 
             cp /var/lib/dpkg/info/libssl3:*.md5sums /os-packages-overlay/var/lib/dpkg/status.d/libssl3.md5sums; \
         else \
             cp "/var/lib/dpkg/info/$pkg.md5sums" "/os-packages-overlay/var/lib/dpkg/status.d/$pkg.md5sums"; \
+        fi; \
+    done && \
     find /etc/ssl/certs -mindepth 1 \( -type f -o -type l \) -exec cp -a --parents {} /os-packages-overlay \; && \
     rm -rf /var/lib/apt/lists/*
 
