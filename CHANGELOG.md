@@ -1,3 +1,19 @@
+## 1.8.19 (November 30, 2026)
+SECURITY:
+
+* Upgrade `golang.org/x/crypto` to v0.58.0 in the bundled `go-discover` build so `golang.org/x/net` v0.62.0 is retained, addressing GO-2026-6860 and GO-2026-6866. [[GH-1372](https://github.com/hashicorp/consul-dataplane/pull/1372)]
+* Upgrade go version to 1.26.10 to address security vulnerability GO-2026-6809 in crypto/x509. [[GH-1353](https://github.com/hashicorp/consul-dataplane/pull/1353)]
+* build: overlay patched tzdata and ca-certificates onto distroless images and bump go.opentelemetry.io/otel to v1.47.0 [[GH-1388](https://github.com/hashicorp/consul-dataplane/pull/1388)]
+
+IMPROVEMENTS:
+
+* Updated integration test with `nftables` from `iptables`. [[GH-1218](https://github.com/hashicorp/consul-dataplane/pull/1218)]
+* build: upgrade go version to 1.26.11 [[GH-1385](https://github.com/hashicorp/consul-dataplane/pull/1385)]
+
+BUG FIXES:
+
+* Include the standalone `echo` executable in the standard and FIPS distroless images so that `exec=echo` server address discovery works without adding a shell or BusyBox. [[GH-1360](https://github.com/hashicorp/consul-dataplane/pull/1360)]
+
 ## 1.8.18 (October 15, 2026)
 SECURITY:
 
