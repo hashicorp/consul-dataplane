@@ -2,13 +2,8 @@
 SECURITY:
 
 * Upgrade `golang.org/x/crypto` to v0.58.0 in the bundled `go-discover` build so `golang.org/x/net` v0.62.0 is retained, addressing GO-2026-6860 and GO-2026-6866. [[GH-1372](https://github.com/hashicorp/consul-dataplane/pull/1372)]
-* Upgrade go version to 1.26.10 to address security vulnerability GO-2026-6809 in crypto/x509. [[GH-1353](https://github.com/hashicorp/consul-dataplane/pull/1353)]
+* Upgrade go version to 1.26.11 [[GH-1385](https://github.com/hashicorp/consul-dataplane/pull/1385)]
 * build: overlay patched tzdata and ca-certificates onto distroless images and bump go.opentelemetry.io/otel to v1.47.0 [[GH-1388](https://github.com/hashicorp/consul-dataplane/pull/1388)]
-
-IMPROVEMENTS:
-
-* Updated integration test with `nftables` from `iptables`. [[GH-1218](https://github.com/hashicorp/consul-dataplane/pull/1218)]
-* build: upgrade go version to 1.26.11 [[GH-1385](https://github.com/hashicorp/consul-dataplane/pull/1385)]
 
 BUG FIXES:
 
