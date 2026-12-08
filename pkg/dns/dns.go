@@ -53,6 +53,10 @@ type DNSServerParams struct {
 	Namespace  string
 	Token      string
 	Datacenter string
+	// Domain and AltDomain are the Consul server's DNS `domain` and
+	// `alt_domain`. Domain defaults to "consul" when empty.
+	Domain    string
+	AltDomain string
 	// VirtualDNSInlineAddr is the address of Envoy's inline DNS listener (127.0.0.1:8653).
 	VirtualDNSInlineAddr string
 	// VirtualDNSEgressAddr is the address of Envoy's egress DNS listener (127.0.0.1:8654).
@@ -88,6 +92,10 @@ type DNSServer struct {
 	virtualDNSInlineAddr string
 	virtualDNSEgressAddr string
 
+	// domains are the normalized Consul DNS domains (domain, then alt_domain).
+	// nil means defaultDNSDomain only.
+	domains []string
+
 	// inlineListenerUnavailableTill/egressListenerUnavailableTill store the
 	// deadline, expressed as nanoseconds elapsed since processStart (i.e.
 	// time.Since(processStart)), until which the corresponding listener
@@ -116,6 +124,7 @@ func NewDNSServer(p DNSServerParams) (DNSServerInterface, error) {
 	s.logger = p.Logger.Named("dns-proxy")
 	s.partition = p.Partition
 	s.datacenter = p.Datacenter
+	s.domains = normalizeDNSDomains(p.Domain, p.AltDomain)
 	s.virtualDNSInlineAddr = p.VirtualDNSInlineAddr
 	s.virtualDNSEgressAddr = p.VirtualDNSEgressAddr
 	s.namespace = p.Namespace
@@ -359,32 +368,78 @@ func (d *DNSServer) Stop() {
 // DNS Triage Logic
 // -----------------------------------------------------------------------------
 
+// defaultDNSDomain is the Consul DNS domain used when none is configured.
+const defaultDNSDomain = "consul"
+
+// normalizeDNSDomains returns the Consul DNS domains to match, normalized to
+// lower-case without leading/trailing dots: domain (or defaultDNSDomain when
+// empty) first, followed by altDomain when it is set and distinct.
+func normalizeDNSDomains(domain, altDomain string) []string {
+	normalize := func(d string) string {
+		return strings.ToLower(strings.Trim(d, "."))
+	}
+	primary := normalize(domain)
+	if primary == "" {
+		primary = defaultDNSDomain
+	}
+	alt := normalize(altDomain)
+	if alt == "" || alt == primary {
+		return []string{primary}
+	}
+	return []string{primary, alt}
+}
+
+// splitConsulDomain reports whether name is under one of the given Consul DNS
+// domains (as returned by normalizeDNSDomains; nil means defaultDNSDomain). It
+// returns the labels in front of the domain ("" when name is the domain itself)
+// and the matched domain. When several domains match, the longest one wins so
+// that an alt_domain which is a suffix of domain (or vice versa) is resolved
+// to the most specific match.
+func splitConsulDomain(name string, domains []string) (labels, domain string, ok bool) {
+	if len(domains) == 0 {
+		domains = []string{defaultDNSDomain}
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	for _, d := range domains {
+		if len(d) <= len(domain) {
+			continue
+		}
+		switch {
+		case name == d:
+			labels, domain, ok = "", d, true
+		case strings.HasSuffix(name, "."+d):
+			labels, domain, ok = name[:len(name)-len(d)-1], d, true
+		}
+	}
+	return labels, domain, ok
+}
+
 // domainClass categorises an incoming DNS query domain name.
 type domainClass int
 
 const (
-	domainClassVirtual  domainClass = iota // *.virtual.*consul
-	domainClassConsul                      // any other *.consul domain
+	domainClassVirtual  domainClass = iota // *.virtual.*<domain>
+	domainClassConsul                      // any other *.<domain>
 	domainClassExternal                    // everything else
 )
 
-// classifyDomain returns the class of the provided DNS query name.
+// classifyDomain returns the class of the provided DNS query name, given the
+// Consul DNS domains (see splitConsulDomain).
 // The name is normalized to lower-case and any trailing '.' is removed.
 //
 // A name is domainClassVirtual only when it strictly matches one of the
 // Consul virtual-service query forms understood by parseVirtualTokens.
-// A plain *.consul name that merely contains the substring ".virtual." — such
+// A plain Consul name that merely contains the substring ".virtual." — such
 // as "blue.virtual.service.consul" (tag "blue", service "virtual") — is
 // classified as domainClassConsul and forwarded to the Consul server unchanged.
-func classifyDomain(name string) domainClass {
-	name = strings.ToLower(strings.TrimSuffix(name, "."))
-	if strings.HasSuffix(name, ".consul") || name == "consul" {
-		if _, _, _, _, _, ok := parseVirtualTokens(name); ok {
-			return domainClassVirtual
-		}
-		return domainClassConsul
+func classifyDomain(name string, domains []string) domainClass {
+	if _, _, ok := splitConsulDomain(name, domains); !ok {
+		return domainClassExternal
 	}
-	return domainClassExternal
+	if _, _, _, _, _, ok := parseVirtualTokens(name, domains); ok {
+		return domainClassVirtual
+	}
+	return domainClassConsul
 }
 
 // parseVirtualTokens splits a virtual domain name into its service name and any
@@ -392,17 +447,18 @@ func classifyDomain(name string) domainClass {
 // not present in the query are returned as empty strings (callers decide how to
 // fill them). ok is false when name is not a valid virtual domain.
 //
-// Accepted forms (all ending in ".consul"):
+// Accepted forms (all ending in one of the Consul DNS domains, shown here as
+// <domain>):
 //
-//	<svc>.virtual.consul
-//	<port>.<svc>.virtual.consul
-//	<svc>.virtual.<val>.ns.consul
-//	<svc>.virtual.<val>.ap.consul
-//	<svc>.virtual.<val>.dc.consul
-//	<svc>.virtual.<val>.ns.<val>.ap.consul
-//	<svc>.virtual.<val>.ns.<val>.dc.consul
-//	<svc>.virtual.<val>.ap.<val>.dc.consul
-//	<svc>.virtual.<val>.ns.<val>.ap.<val>.dc.consul
+//	<svc>.virtual.<domain>
+//	<port>.<svc>.virtual.<domain>
+//	<svc>.virtual.<val>.ns.<domain>
+//	<svc>.virtual.<val>.ap.<domain>
+//	<svc>.virtual.<val>.dc.<domain>
+//	<svc>.virtual.<val>.ns.<val>.ap.<domain>
+//	<svc>.virtual.<val>.ns.<val>.dc.<domain>
+//	<svc>.virtual.<val>.ap.<val>.dc.<domain>
+//	<svc>.virtual.<val>.ns.<val>.ap.<val>.dc.<domain>
 //	(and the <port>.<svc> prefix applies to every qualifier form above)
 //
 // The optional leading <port> label is the Consul named-port virtual DNS form
@@ -416,20 +472,20 @@ func classifyDomain(name string) domainClass {
 // <value>.<qualifier> pair causes ok=false so that names such as
 // "blue.virtual.service.consul" (where "service" is the Consul query-kind, not
 // a virtual qualifier) are not misclassified.
-func parseVirtualTokens(name string) (port, svc, ns, partition, dc string, ok bool) {
-	name = strings.ToLower(strings.TrimSuffix(name, "."))
+func parseVirtualTokens(name string, domains []string) (port, svc, ns, partition, dc string, ok bool) {
+	labels, _, ok := splitConsulDomain(name, domains)
+	if !ok {
+		return "", "", "", "", "", false
+	}
 
 	// Find the service name: everything up to the first ".virtual." segment.
-	virtualIdx := strings.Index(name, ".virtual.")
-	if virtualIdx < 0 {
-		return "", "", "", "", "", false
-	}
-	prefix := name[:virtualIdx]
-	if prefix == "" {
+	// The trailing "." lets the bare form "<svc>.virtual" match as well.
+	prefix, remainder, found := strings.Cut(labels+".", ".virtual.")
+	if !found || prefix == "" {
 		return "", "", "", "", "", false
 	}
 
-	// Consul supports an optional named-port prefix: "<port>.<svc>.virtual.consul".
+	// Consul supports an optional named-port prefix: "<port>.<svc>.virtual.<domain>".
 	// The port is a single label (service names and port names never contain dots),
 	// so a dot in the prefix means exactly "<port>.<svc>" — two labels.
 	// More than one dot would mean an unsupported multi-label prefix; reject it.
@@ -448,23 +504,14 @@ func parseVirtualTokens(name string) (port, svc, ns, partition, dc string, ok bo
 	if svc == "" {
 		return "", "", "", "", "", false
 	}
-	// Remainder after "<svc>.virtual." — must be exactly "consul" (bare form)
-	// or one of the recognised <value>.<qualifier> pair sequences followed by
-	// ".consul".
-	remainder := name[virtualIdx+len(".virtual."):]
 
-	// The remainder must end with "consul" (the TLD).
-	if remainder == "consul" {
-		// Bare form: <svc>.virtual.consul — no qualifiers.
+	// Remainder between "<svc>.virtual." and the domain — empty for the bare
+	// form, otherwise a sequence of <value>.<qualifier> pairs.
+	remainder = strings.TrimSuffix(remainder, ".")
+	if remainder == "" {
 		return port, svc, "", "", "", true
 	}
-	const consulSuffix = ".consul"
-	if !strings.HasSuffix(remainder, consulSuffix) {
-		return "", "", "", "", "", false
-	}
-	remainder = remainder[:len(remainder)-len(consulSuffix)]
 
-	// Parse remainder tokens separated by ".":
 	// Each recognised token is a <value>.<qualifier> pair where qualifier is
 	// one of "ns", "ap", or "dc". Any other label sequence is invalid.
 	parts := strings.Split(remainder, ".")
@@ -515,14 +562,21 @@ func parseVirtualTokens(name string) (port, svc, ns, partition, dc string, ok bo
 // }
 
 // expandVirtualName expands a short-form virtual domain name into its canonical
-// FQDN. Missing namespace/partition/datacenter tokens are filled from the source
+// FQDN:
+//
+//	<svc>.virtual.<ns>.ns.<partition>.ap.<dc>.dc.<domain>
+//
+// Missing namespace/partition/datacenter tokens are filled from the source
 // proxy's own defaults, matching how the Consul server resolves them. Explicit
-// tokens in the name are preserved.
+// tokens in the name are preserved. <domain> is whichever configured Consul DNS
+// domain (domain or alt_domain) the query used; the control plane publishes
+// inline-table entries under both.
 func (d *DNSServer) expandVirtualName(name string) string {
-	_, svc, ns, partition, dc, ok := parseVirtualTokens(name)
+	_, svc, ns, partition, dc, ok := parseVirtualTokens(name, d.domains)
 	if !ok {
 		return strings.ToLower(strings.TrimSuffix(name, "."))
 	}
+	_, domain, _ := splitConsulDomain(name, d.domains)
 
 	// Fill unspecified tokens from the source proxy's own defaults, as the Consul
 	// server does.
@@ -535,7 +589,7 @@ func (d *DNSServer) expandVirtualName(name string) string {
 	if dc == "" {
 		dc = d.datacenter
 	}
-	return fmt.Sprintf("%s.virtual.%s.ns.%s.ap.%s.dc.consul", svc, ns, partition, dc)
+	return fmt.Sprintf("%s.virtual.%s.ns.%s.ap.%s.dc.%s", svc, ns, partition, dc, domain)
 }
 
 // rewriteQueryName rewrites the question section of a DNS message with
@@ -626,6 +680,83 @@ func isEnvoyHit(raw []byte) bool {
 		return false
 	}
 	return msg.RCode == dnsmessage.RCodeSuccess
+}
+
+// isEnvoyNameError reports whether a raw Envoy response carries NXDOMAIN.
+// Envoy's dns_filter also returns NXDOMAIN when the name is known but has no
+// address of the queried family, so this alone does not mean the name is absent.
+func isEnvoyNameError(raw []byte) bool {
+	var msg dnsmessage.Message
+	if err := msg.Unpack(raw); err != nil {
+		return false
+	}
+	return msg.RCode == dnsmessage.RCodeNameError
+}
+
+// answerNoDataIfOtherFamilyExists asks Envoy's inline listener for the other
+// address family of an A/AAAA virtual query that Envoy just missed. If Envoy
+// has exactly one address of the other family, it builds the reply the Consul
+// server gives for that case: NOERROR, authoritative, no answers, the
+// other-family record in the additional section, and no SOA. ok is false when
+// the caller should fall back to Consul.
+func (d *DNSServer) answerNoDataIfOtherFamilyExists(raw, rewrittenQuery []byte, originalName string) ([]byte, bool) {
+	var probe dnsmessage.Message
+	if err := probe.Unpack(rewrittenQuery); err != nil || len(probe.Questions) == 0 {
+		return nil, false
+	}
+	switch probe.Questions[0].Type {
+	case dnsmessage.TypeA:
+		probe.Questions[0].Type = dnsmessage.TypeAAAA
+	case dnsmessage.TypeAAAA:
+		probe.Questions[0].Type = dnsmessage.TypeA
+	default:
+		return nil, false
+	}
+	probeRaw, err := probe.Pack()
+	if err != nil {
+		return nil, false
+	}
+
+	resp, err := forwardUDP(d.virtualDNSInlineAddr, probeRaw, envoyDNSForwardTimeout)
+	if err != nil {
+		d.markInlineListenerUnavailable()
+		return nil, false
+	}
+	var other dnsmessage.Message
+	// Zero answers is a real miss; more than one is the ambiguous merged-identity
+	// case, which only the Consul server can resolve.
+	if err := other.Unpack(resp); err != nil || other.RCode != dnsmessage.RCodeSuccess || len(other.Answers) != 1 {
+		return nil, false
+	}
+
+	var query dnsmessage.Message
+	if err := query.Unpack(raw); err != nil {
+		return nil, false
+	}
+	name, err := dnsmessage.NewName(canonicalName(originalName))
+	if err != nil {
+		return nil, false
+	}
+	extra := other.Answers[0]
+	extra.Header.Name = name
+
+	out := dnsmessage.Message{
+		Header: dnsmessage.Header{
+			ID:               query.ID,
+			Response:         true,
+			OpCode:           query.OpCode,
+			Authoritative:    true,
+			RecursionDesired: query.RecursionDesired,
+			RCode:            dnsmessage.RCodeSuccess,
+		},
+		Questions:   query.Questions,
+		Additionals: []dnsmessage.Resource{extra},
+	}
+	b, err := out.Pack()
+	if err != nil {
+		return nil, false
+	}
+	return b, true
 }
 
 // dnsAnswerCount returns the number of resource records in a raw DNS
@@ -724,7 +855,7 @@ func (d *DNSServer) triageAndResolve(raw []byte, proto pbdns.Protocol) ([]byte, 
 	}
 	originalName := strings.TrimSuffix(msg.Questions[0].Name.String(), ".")
 
-	class := classifyDomain(originalName)
+	class := classifyDomain(originalName, d.domains)
 
 	switch class {
 	case domainClassConsul:
@@ -769,7 +900,7 @@ func (d *DNSServer) triageAndResolve(raw []byte, proto pbdns.Protocol) ([]byte, 
 		//
 		// Consul resolves the port label itself, so ask it directly with the
 		// original query rather than risking a confidently wrong inline answer.
-		if port, _, _, _, _, ok := parseVirtualTokens(originalName); ok && port != "" {
+		if port, _, _, _, _, ok := parseVirtualTokens(originalName, d.domains); ok && port != "" {
 			d.logger.Debug("named-port virtual dns query, querying consul directly", "domain", originalName, "port", port)
 			return d.queryConsul(raw, proto)
 		}
@@ -831,6 +962,13 @@ func (d *DNSServer) triageAndResolve(raw []byte, proto pbdns.Protocol) ([]byte, 
 				if err != nil {
 					return envoyResp, nil
 				}
+				return out, nil
+			}
+		}
+		if envoyErr == nil && isEnvoyNameError(envoyResp) {
+			if out, ok := d.answerNoDataIfOtherFamilyExists(raw, rewrittenQuery, originalName); ok {
+				d.logger.Debug("virtual dns name has only the other address family, answering NODATA locally",
+					"domain", originalName, "expanded_name", expandedName)
 				return out, nil
 			}
 		}

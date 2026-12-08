@@ -463,8 +463,57 @@ func (s *DNSTestSuite) Test_ClassifyDomain() {
 
 	for domain, expected := range testCases {
 		s.Run(domain, func() {
-			s.Require().Equal(expected, classifyDomain(domain))
+			s.Require().Equal(expected, classifyDomain(domain, nil))
 		})
+	}
+}
+
+func (s *DNSTestSuite) Test_ClassifyDomain_CustomDomains() {
+	domains := normalizeDNSDomains("Corp.Example.", "alt.test.")
+	testCases := map[string]domainClass{
+		"service.virtual.corp.example":                              domainClassVirtual,
+		"service.virtual.default.ns.default.ap.dc1.dc.corp.example": domainClassVirtual,
+		"service.virtual.alt.test":                                  domainClassVirtual,
+		"service.virtual.dc1.dc.alt.test.":                          domainClassVirtual,
+		"blue.virtual.service.corp.example":                         domainClassConsul,
+		"web.service.alt.test":                                      domainClassConsul,
+		"corp.example":                                              domainClassConsul,
+		// "consul" is not a Consul domain once a custom domain is configured.
+		"service.virtual.consul": domainClassExternal,
+		"example":                domainClassExternal,
+	}
+
+	for name, expected := range testCases {
+		s.Run(name, func() {
+			s.Require().Equal(expected, classifyDomain(name, domains))
+		})
+	}
+}
+
+func TestExpandVirtualName_CustomDomains(t *testing.T) {
+	d := &DNSServer{
+		namespace:  "default",
+		partition:  "default",
+		datacenter: "dc1",
+		domains:    normalizeDNSDomains("example.", "alt.test"),
+	}
+
+	cases := map[string]string{
+		"api.virtual.example.":            "api.virtual.default.ns.default.ap.dc1.dc.example",
+		"api.virtual.ns1.ns.alt.test":     "api.virtual.ns1.ns.default.ap.dc1.dc.alt.test",
+		"http.api.virtual.dc2.dc.example": "api.virtual.default.ns.default.ap.dc2.dc.example",
+	}
+	for in, want := range cases {
+		if got := d.expandVirtualName(in); got != want {
+			t.Errorf("expandVirtualName(%q)\n got: %q\nwant: %q", in, got, want)
+		}
+	}
+}
+
+func TestSplitConsulDomain_PrefersLongestMatch(t *testing.T) {
+	labels, domain, ok := splitConsulDomain("api.virtual.dc.consul", normalizeDNSDomains("consul", "dc.consul"))
+	if !ok || domain != "dc.consul" || labels != "api.virtual" {
+		t.Fatalf("got labels=%q domain=%q ok=%v", labels, domain, ok)
 	}
 }
 
@@ -1081,7 +1130,7 @@ func TestParseVirtualTokens(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, gotSvc, gotNS, gotAP, gotDC, gotOK := parseVirtualTokens(tc.input)
+			_, gotSvc, gotNS, gotAP, gotDC, gotOK := parseVirtualTokens(tc.input, nil)
 			if gotOK != tc.wantOK {
 				t.Fatalf("parseVirtualTokens(%q) ok = %v, want %v", tc.input, gotOK, tc.wantOK)
 			}

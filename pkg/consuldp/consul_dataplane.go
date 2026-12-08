@@ -188,7 +188,7 @@ func (cdp *ConsulDataplane) Run(ctx context.Context) error {
 	if cdp.cfg.Mode == ModeTypeDNSProxy {
 		// start up DNS server with the configuration from the consul-dataplane flags / environment variables since
 		// envoy bootstrapping is bypassed.
-		if err = cdp.startDNSProxy(ctx, cdp.cfg.DNSServer, cdp.cfg.Proxy.Namespace, cdp.cfg.Proxy.Partition, ""); err != nil {
+		if err = cdp.startDNSProxy(ctx, cdp.cfg.DNSServer, cdp.cfg.Proxy.Namespace, cdp.cfg.Proxy.Partition, "", "", ""); err != nil {
 			cdp.logger.Error("failed to start the dns proxy", "error", err)
 			return err
 		}
@@ -220,8 +220,10 @@ func (cdp *ConsulDataplane) Run(ctx context.Context) error {
 		return err
 	}
 
-	// start up DNS server with envoy bootstrap params.
-	if err = cdp.startDNSProxy(ctx, cdp.cfg.DNSServer, bootstrapParams.Namespace, bootstrapParams.Partition, bootstrapParams.Datacenter); err != nil {
+	// start up DNS server with envoy bootstrap params. The DNS domains come from
+	// the Consul server; older servers leave them empty, which means "consul".
+	if err = cdp.startDNSProxy(ctx, cdp.cfg.DNSServer, bootstrapParams.Namespace, bootstrapParams.Partition, bootstrapParams.Datacenter,
+		bootstrapParams.GetDnsDomain(), bootstrapParams.GetDnsAltDomain()); err != nil {
 		cdp.logger.Error("failed to start the dns proxy", "error", err)
 		return err
 	}
@@ -324,7 +326,7 @@ func (cdp *ConsulDataplane) handleCredentialBrokerExit(proxy stoppableProxy, err
 }
 
 func (cdp *ConsulDataplane) startDNSProxy(ctx context.Context,
-	dnsConfig *DNSServerConfig, namespace, partition, datacenter string) error {
+	dnsConfig *DNSServerConfig, namespace, partition, datacenter, domain, altDomain string) error {
 	dnsClientInterface := pbdns.NewDNSServiceClient(cdp.serverConn)
 
 	var (
@@ -343,6 +345,8 @@ func (cdp *ConsulDataplane) startDNSProxy(ctx context.Context,
 		Namespace:            namespace,
 		Token:                cdp.aclToken,
 		Datacenter:           datacenter,
+		Domain:               domain,
+		AltDomain:            altDomain,
 		VirtualDNSInlineAddr: virtualDNSInlineAddr,
 		VirtualDNSEgressAddr: virtualDNSEgressAddr,
 	})

@@ -64,7 +64,7 @@ func TestParseVirtualTokens_ReportsNamedPort(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			port, svc, _, _, _, ok := parseVirtualTokens(tc.input)
+			port, svc, _, _, _, ok := parseVirtualTokens(tc.input, nil)
 			if !ok {
 				t.Fatalf("parseVirtualTokens(%q) returned ok=false", tc.input)
 			}
