@@ -1,6 +1,6 @@
 module github.com/hashicorp/consul-dataplane/integration-tests
 
-go 1.26.11
+go 1.27.4
 
 require (
 	github.com/docker/go-connections v0.7.0
